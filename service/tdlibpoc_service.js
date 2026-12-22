@@ -315,11 +315,19 @@ function mediaOf(msg) {
   return null;
 }
 
-function textOf(msg) {
+function captionOf(msg) {
   if (!msg || !msg.content) return '';
   var c = msg.content;
   if (c['@type'] === 'messageText' && c.text) return c.text.text || '';
-  if (c.caption && c.caption.text) return c.caption.text;
+  if (c.caption && c.caption.text) return c.caption.text || '';
+  return '';
+}
+
+function textOf(msg) {
+  var cap = captionOf(msg);
+  if (cap) return cap;
+  var c = msg && msg.content;
+  if (!c) return '';
   if (c['@type'] === 'messagePhoto') return '[Foto]';
   if (c['@type'] === 'messageVideo') return '[Video]';
   if (c['@type'] === 'messageAnimation') return '[Animación]';
@@ -347,7 +355,7 @@ function mapMessage(msg) {
     id: msg.id,
     date: msg.date || 0,
     is_outgoing: !!msg.is_outgoing,
-    text: textOf(msg),
+    text: captionOf(msg),
     media: mediaOf(msg)
   };
 }
