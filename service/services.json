@@ -1,0 +1,9 @@
+{
+  "id": "com.juanan.tdlibpoc.service",
+  "description": "TDLib PoC Service",
+  "services": [
+    {
+      "name": "com.juanan.tdlibpoc.service"
+    }
+  ]
+}

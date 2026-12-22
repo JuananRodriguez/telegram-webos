@@ -1,0 +1,8 @@
+.DS_Store
+*.ipk
+*.log
+credentials.json
+/tddb/
+/service/bin/
+/app/bin/
+/tmp/

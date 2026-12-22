@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Telegram webOS</title>
+  <style type="text/css">
+    * { box-sizing: border-box; }
+    body { background:#0e1621; color:#f5f5f5; font-family:sans-serif; margin:0; }
+    button { border:0; border-radius:8px; cursor:pointer; font-size:18px; padding:10px 18px; }
+    button:focus, .chat:focus { outline:3px solid #6ab2f2; }
+    .top { align-items:center; background:#17212b; display:flex; justify-content:space-between; padding:14px 24px; }
+    .brand { font-size:24px; font-weight:bold; }
+    .top-right { align-items:center; display:flex; gap:16px; }
+    #status { color:#9fb3c8; font-size:16px; }
+    #logout { background:#2b5278; color:#fff; display:none; }
+    #loginView { padding:32px 40px; }
+    #start { background:#2aabee; color:#fff; font-size:22px; padding:14px 28px; }
+    #qr { background:#fff; border-radius:12px; display:inline-block; margin-top:20px; padding:12px; }
+    #qr svg { display:block; }
+    #link { background:#17212b; border-radius:8px; color:#9fb3c8; font-size:14px; margin-top:16px; max-width:900px; padding:12px; word-break:break-all; }
+    #appView { display:none; height:calc(100vh - 68px); }
+    .layout { display:flex; height:100%; }
+    .sidebar { background:#17212b; border-right:1px solid #0e1621; display:flex; flex-direction:column; width:360px; }
+    .sidebar-head { border-bottom:1px solid #0e1621; color:#9fb3c8; font-size:18px; padding:16px 20px; }
+    #chatList { flex:1; overflow:auto; }
+    .chat { border-bottom:1px solid #0e1621; padding:14px 18px; }
+    .chat.active { background:#2b5278; }
+    .chat-title { font-size:19px; font-weight:bold; margin-bottom:6px; }
+    .chat-last { color:#9fb3c8; font-size:15px; height:18px; overflow:hidden; white-space:nowrap; }
+    .chat-meta { color:#7f91a4; float:right; font-size:13px; margin-left:10px; }
+    .main { display:flex; flex:1; flex-direction:column; min-width:0; }
+    .main-head { background:#17212b; border-bottom:1px solid #0e1621; font-size:20px; min-height:56px; padding:16px 24px; }
+    #messages { flex:1; overflow:auto; padding:20px 24px; }
+    .day-sep { color:#7f91a4; font-size:14px; margin:10px 0 14px; text-align:center; }
+    .day-sep span { background:#0e1621; border-radius:10px; display:inline-block; padding:4px 10px; }
+    .msg { margin-bottom:12px; max-width:78%; }
+    .msg.out { margin-left:auto; text-align:right; }
+    .bubble { background:#182533; border-radius:12px; display:inline-block; font-size:18px; line-height:1.35; padding:10px 14px; text-align:left; white-space:pre-wrap; word-break:break-word; }
+    .msg.out .bubble { background:#2b5278; }
+    .msg-time { color:#7f91a4; font-size:12px; margin-top:4px; }
+    .composer { background:#17212b; border-top:1px solid #0e1621; display:flex; gap:12px; padding:14px 20px; }
+    #msgInput { background:#0e1621; border:1px solid #2b3a4a; border-radius:8px; color:#f5f5f5; flex:1; font-size:18px; padding:12px 14px; }
+    #msgInput:focus { outline:3px solid #6ab2f2; }
+    #sendBtn { background:#2aabee; color:#fff; min-width:120px; }
+    #sendBtn:disabled { opacity:0.5; }
+    .empty { color:#7f91a4; font-size:20px; padding:40px 24px; text-align:center; }
+  </style>
+</head>
+<body>
+  <script src="webOSTVjs-1.2.13/webOSTV.js"></script>
+  <script src="qrcode.js"></script>
+  <script type="text/javascript">
+    var SERVICE = 'luna://com.juanan.tdlibpoc.service';
+    var timer = null;
+    var lastLink = '';
+    var currentChatId = null;
+    var chatsCache = [];
+    var loadingChats = false;
+    var loadingMessages = false;
+    var lastMessagesSig = '';
+
+    function call(method, params, onSuccess, subscribe) {
+      webOS.service.request(SERVICE, {
+        method: method,
+        parameters: params || {},
+        subscribe: !!subscribe,
+        onSuccess: onSuccess,
+        onFailure: function(error) {
+          setStatus('service_error' + (error.errorText ? ': ' + error.errorText : ''));
+        }
+      });
+    }
+
+    function setStatus(text) {
+      document.getElementById('status').textContent = text;
+    }
+
+    function renderQr(link) {
+      if (!link) {
+        document.getElementById('qr').innerHTML = '';
+        lastLink = '';
+        return;
+      }
+      if (link === lastLink) return;
+      lastLink = link;
+      var qr = qrcode(0, 'M');
+      qr.addData(link);
+      qr.make();
+      document.getElementById('qr').innerHTML = qr.createSvgTag(8, 16, 'QR de login', 'QR de login');
+      document.getElementById('link').textContent = link;
+    }
+
+    function setView(status) {
+      var isLogged = status === 'ready';
+      document.getElementById('loginView').style.display = isLogged ? 'none' : 'block';
+      document.getElementById('appView').style.display = isLogged ? 'block' : 'none';
+      document.getElementById('logout').style.display = isLogged ? 'inline-block' : 'none';
+      if (!isLogged) {
+        currentChatId = null;
+        chatsCache = [];
+        document.getElementById('chatList').innerHTML = '';
+        document.getElementById('messages').innerHTML = '<div class="empty">Inicia sesión para ver tus chats.</div>';
+        document.getElementById('chatTitle').textContent = 'Selecciona un chat';
+      }
+    }
+
+    function show(data) {
+      var status = data.status || 'unknown';
+      setStatus(status + (data.error ? ' | ' + data.error : ''));
+      setView(status);
+      renderQr(status === 'ready' ? '' : (data.link || ''));
+      if (status === 'ready') {
+        if (chatsCache.length === 0) loadChats();
+        refreshCurrentChat(false);
+      }
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return '';
+      var d = new Date(ts * 1000);
+      var h = String(d.getHours());
+      var m = String(d.getMinutes());
+      if (h.length < 2) h = '0' + h;
+      if (m.length < 2) m = '0' + m;
+      return h + ':' + m;
+    }
+
+    function fmtDay(ts) {
+      if (!ts) return '';
+      var d = new Date(ts * 1000);
+      var day = String(d.getDate());
+      var mon = String(d.getMonth() + 1);
+      var year = d.getFullYear();
+      if (day.length < 2) day = '0' + day;
+      if (mon.length < 2) mon = '0' + mon;
+      return day + '/' + mon + '/' + year;
+    }
+
+    function dayKey(ts) {
+      var d = new Date((ts || 0) * 1000);
+      return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function renderChats(chats) {
+      chatsCache = chats || [];
+      var html = '';
+      for (var i = 0; i < chatsCache.length; i++) {
+        var c = chatsCache[i];
+        html += '<div class="chat' + (String(c.id) === String(currentChatId) ? ' active' : '') + '" tabindex="0" data-id="' + c.id + '">';
+        html += '<span class="chat-meta">' + fmtTime(c.date) + '</span>';
+        html += '<div class="chat-title">' + escapeHtml(c.title) + (c.unread ? ' (' + c.unread + ')' : '') + '</div>';
+        html += '<div class="chat-last">' + escapeHtml(c.last || '') + '</div>';
+        html += '</div>';
+      }
+      document.getElementById('chatList').innerHTML = html || '<div class="empty">Sin chats.</div>';
+      var items = document.getElementById('chatList').querySelectorAll('.chat');
+      for (var j = 0; j < items.length; j++) {
+        (function(el) {
+          el.onclick = function() { openChat(el.getAttribute('data-id')); };
+          el.onkeydown = function(e) { e = e || window.event; if ((e.keyCode || e.which) === 13) openChat(el.getAttribute('data-id')); };
+        })(items[j]);
+      }
+    }
+
+    function renderMessages(messages) {
+      var html = '';
+      var lastDay = '';
+      for (var i = 0; i < messages.length; i++) {
+        var m = messages[i];
+        var k = dayKey(m.date);
+        if (k !== lastDay) {
+          lastDay = k;
+          html += '<div class="day-sep"><span>' + fmtDay(m.date) + '</span></div>';
+        }
+        html += '<div class="msg' + (m.is_outgoing ? ' out' : '') + '">';
+        html += '<div class="bubble">' + escapeHtml(m.text || '') + '</div>';
+        html += '<div class="msg-time">' + fmtTime(m.date) + '</div>';
+        html += '</div>';
+      }
+      document.getElementById('messages').innerHTML = html || '<div class="empty">No hay mensajes.</div>';
+      var box = document.getElementById('messages');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function loadChats() {
+      if (loadingChats) return;
+      loadingChats = true;
+      setStatus('cargando chats...');
+      call('getChats', {}, function(data) {
+        loadingChats = false;
+        if (data && data.returnValue) {
+          renderChats(data.chats || []);
+          setStatus('ready');
+        } else {
+          setStatus('error cargando chats');
+        }
+      });
+    }
+
+    function refreshCurrentChat(force) {
+      if (!currentChatId || loadingMessages) return;
+      loadingMessages = true;
+      call('getChatHistory', {chat_id: currentChatId, from_message_id: 0}, function(data) {
+        loadingMessages = false;
+        if (data && data.returnValue) {
+          var msgs = data.messages || [];
+          var sig = '';
+          if (msgs.length) {
+            var last = msgs[msgs.length - 1];
+            sig = String(last.id) + ':' + String(last.date) + ':' + String(msgs.length);
+          } else {
+            sig = 'empty';
+          }
+          if (force || sig !== lastMessagesSig) {
+            lastMessagesSig = sig;
+            renderMessages(msgs);
+          }
+        }
+      });
+    }
+
+    function openChat(id) {
+      currentChatId = String(id);
+      lastMessagesSig = '';
+      renderChats(chatsCache);
+      var title = 'Chat';
+      for (var i = 0; i < chatsCache.length; i++) {
+        if (String(chatsCache[i].id) === currentChatId) title = chatsCache[i].title;
+      }
+      document.getElementById('chatTitle').textContent = title;
+      document.getElementById('messages').innerHTML = '<div class="empty">Cargando mensajes...</div>';
+      document.getElementById('msgInput').disabled = false;
+      document.getElementById('sendBtn').disabled = false;
+      refreshCurrentChat(true);
+    }
+
+    function sendCurrent() {
+      var input = document.getElementById('msgInput');
+      var text = (input.value || '').replace(/^\s+|\s+$/g, '');
+      if (!currentChatId || !text) return;
+      document.getElementById('sendBtn').disabled = true;
+      call('sendMessage', {chat_id: currentChatId, text: text}, function(data) {
+        document.getElementById('sendBtn').disabled = false;
+        if (data && data.returnValue) {
+          input.value = '';
+          refreshCurrentChat();
+          loadChats();
+        } else {
+          setStatus('error enviando');
+        }
+      });
+    }
+
+    function poll() {
+      call('getState', {}, function(data) { show(data); });
+    }
+
+    function start() {
+      show({status: 'starting'});
+      call('start', {}, function(data) { show(data); });
+    }
+
+    function logout() {
+      show({status: 'logging_out'});
+      call('logout', {}, function(data) { show(data); });
+    }
+
+    window.onload = function() {
+      document.getElementById('start').onclick = start;
+      document.getElementById('logout').onclick = logout;
+      document.getElementById('sendBtn').onclick = sendCurrent;
+      document.getElementById('msgInput').onkeydown = function(e) {
+        e = e || window.event;
+        if ((e.keyCode || e.which) === 13) sendCurrent();
+      };
+      poll();
+      timer = setInterval(poll, 1500);
+    };
+  </script>
+
+  <div class="top">
+    <div class="brand">Telegram</div>
+    <div class="top-right">
+      <div id="status">idle</div>
+      <button id="logout">Cerrar sesión</button>
+    </div>
+  </div>
+
+  <div id="loginView">
+    <button id="start">Iniciar login QR</button>
+    <div id="qr"></div>
+    <div id="link"></div>
+  </div>
+
+  <div id="appView">
+    <div class="layout">
+      <div class="sidebar">
+        <div class="sidebar-head">Chats</div>
+        <div id="chatList"><div class="empty">Cargando chats...</div></div>
+      </div>
+      <div class="main">
+        <div class="main-head" id="chatTitle">Selecciona un chat</div>
+        <div id="messages"><div class="empty">Selecciona un chat.</div></div>
+        <div class="composer">
+          <input id="msgInput" type="text" placeholder="Escribe un mensaje..." disabled>
+          <button id="sendBtn" disabled>Enviar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
