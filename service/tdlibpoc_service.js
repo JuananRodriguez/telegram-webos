@@ -1,8 +1,12 @@
 var fs = require('fs');
+var http = require('http');
+var path = require('path');
 var spawn = require('child_process').spawn;
 var Service = require('webos-service');
 var pkgInfo = require('./package.json');
 var service = new Service(pkgInfo.name);
+var MEDIA_PORT = 17532;
+var mediaServer = null;
 
 var SERVICE_DIR = '/media/developer/apps/usr/palm/services/com.juanan.tdlibpoc.service';
 var DB_DIR = SERVICE_DIR + '/tddb';
@@ -200,11 +204,119 @@ function ensureReady(message) {
   return true;
 }
 
+function ensureMediaServer() {
+  if (mediaServer) return;
+  mediaServer = http.createServer(function(req, res) {
+    try {
+      var u = req.url || '';
+      var m = /^\/media\?file_id=(\d+)$/.exec(u);
+      if (!m) { res.statusCode = 404; res.end('not found'); return; }
+      var fileId = parseInt(m[1], 10);
+      request({'@type':'getFile','file_id': fileId}, 5000, function(r) {
+        if (!r.ok || !r.data || !r.data.local) { res.statusCode = 404; res.end('not found'); return; }
+        var local = r.data.local;
+        var p = local.path || '';
+        var done = !!local.is_downloading_completed;
+        if (!done || !p) { res.statusCode = 404; res.end('not ready'); return; }
+        var base = path.resolve(DB_DIR);
+        var full = path.resolve(p);
+        if (full.indexOf(base + path.sep) !== 0 && full !== base) { res.statusCode = 403; res.end('forbidden'); return; }
+        fs.stat(full, function(err, st) {
+          if (err || !st.isFile()) { res.statusCode = 404; res.end('not found'); return; }
+          var total = st.size;
+          var ext = (path.extname(full) || '').toLowerCase();
+          var type = 'application/octet-stream';
+          if (ext === '.jpg' || ext === '.jpeg') type = 'image/jpeg';
+          else if (ext === '.png') type = 'image/png';
+          else if (ext === '.webp') type = 'image/webp';
+          else if (ext === '.gif') type = 'image/gif';
+          else if (ext === '.mp4' || ext === '.m4v') type = 'video/mp4';
+          else if (ext === '.mov') type = 'video/quicktime';
+          else if (ext === '.webm') type = 'video/webm';
+          var range = req.headers && req.headers.range;
+          if (range && /^bytes=/.test(String(range))) {
+            var parts = String(range).replace(/bytes=/, '').split('-');
+            var start = parseInt(parts[0], 10);
+            var end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+            if (isNaN(start)) start = 0;
+            if (isNaN(end) || end >= total) end = total - 1;
+            if (start > end || start >= total) {
+              res.statusCode = 416; res.setHeader('Content-Range', 'bytes */' + total); res.end(); return;
+            }
+            res.statusCode = 206;
+            res.setHeader('Content-Type', type);
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
+            res.setHeader('Content-Length', String(end - start + 1));
+            if (req.method === 'HEAD') { res.end(); return; }
+            fs.createReadStream(full, {start: start, end: end}).pipe(res);
+          } else {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', type);
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Content-Length', String(total));
+            if (req.method === 'HEAD') { res.end(); return; }
+            fs.createReadStream(full).pipe(res);
+          }
+        });
+      });
+    } catch (e) {
+      try { res.statusCode = 500; res.end('error'); } catch (e2) {}
+    }
+  });
+  mediaServer.listen(MEDIA_PORT, '127.0.0.1');
+}
+
+function waitForFile(fileId, cb, tries) {
+  var n = typeof tries === 'number' ? tries : 40;
+  request({'@type':'getFile','file_id': fileId}, 5000, function(r) {
+    if (!r.ok || !r.data) { cb({ok:false, error:'getFile failed'}); return; }
+    var local = r.data.local || {};
+    if (local.is_downloading_completed && local.path) { cb({ok:true, path: local.path}); return; }
+    if (n <= 0) { cb({ok:false, error:'timeout'}); return; }
+    setTimeout(function() { waitForFile(fileId, cb, n - 1); }, 500);
+  });
+}
+
+function pickPhotoFile(photo) {
+  if (!photo || !photo.sizes || !photo.sizes.length) return null;
+  var best = photo.sizes[photo.sizes.length - 1];
+  for (var i = 0; i < photo.sizes.length; i++) {
+    var s = photo.sizes[i];
+    if (s.type === 'y' || s.type === 'x' || s.type === 'w') { best = s; break; }
+  }
+  return best && best.photo ? best.photo : (photo.sizes[photo.sizes.length - 1].photo || null);
+}
+
+function fileInfo(f) {
+  if (!f) return null;
+  return {id: f.id, size: f.expected_size || f.size || 0, local_path: (f.local && f.local.path) || '', completed: !!(f.local && f.local.is_downloading_completed)};
+}
+
+function mediaOf(msg) {
+  var c = msg && msg.content;
+  if (!c) return null;
+  if (c['@type'] === 'messagePhoto') {
+    var pf = pickPhotoFile(c.photo);
+    return pf ? {kind:'photo', file: fileInfo(pf)} : null;
+  }
+  if (c['@type'] === 'messageVideo' && c.video) {
+    return {kind:'video', file: fileInfo(c.video.video), mime: c.video.mime_type || 'video/mp4', thumbnail: fileInfo(c.video.thumbnail && c.video.thumbnail.file)};
+  }
+  if (c['@type'] === 'messageAnimation' && c.animation) {
+    return {kind:'video', file: fileInfo(c.animation.animation), mime: c.animation.mime_type || 'video/mp4', thumbnail: fileInfo(c.animation.thumbnail && c.animation.thumbnail.file)};
+  }
+  return null;
+}
+
 function textOf(msg) {
   if (!msg || !msg.content) return '';
   var c = msg.content;
   if (c['@type'] === 'messageText' && c.text) return c.text.text || '';
-  if (c.caption && c.caption.text) return '[' + c['@type'].replace('message', '') + '] ' + c.caption.text;
+  if (c.caption && c.caption.text) return c.caption.text;
+  if (c['@type'] === 'messagePhoto') return '[Foto]';
+  if (c['@type'] === 'messageVideo') return '[Video]';
+  if (c['@type'] === 'messageAnimation') return '[Animación]';
   return '[' + (c['@type'] || 'message').replace('message', '') + ']';
 }
 
@@ -229,7 +341,8 @@ function mapMessage(msg) {
     id: msg.id,
     date: msg.date || 0,
     is_outgoing: !!msg.is_outgoing,
-    text: textOf(msg)
+    text: textOf(msg),
+    media: mediaOf(msg)
   };
 }
 
@@ -410,6 +523,20 @@ service.register('sendMessage', function(message) {
   requestRaw(json, extra, 10000, function(r) {
     if (!r.ok) { message.respond(respondError('Unable to send', 7)); return; }
     message.respond({returnValue:true, message: mapMessage(r.data)});
+  });
+});
+
+service.register('getMedia', function(message) {
+  if (!ensureReady(message)) return;
+  var fileId = parseInt(message.payload && message.payload.file_id, 10);
+  if (!fileId || fileId < 1) { message.respond(respondError('bad request', 400)); return; }
+  ensureMediaServer();
+  request({'@type':'downloadFile','file_id': fileId,'priority':1,'offset':0,'limit':0,'synchronous':false}, 10000, function(r) {
+    if (!r.ok) { message.respond(respondError('download failed', 8)); return; }
+    waitForFile(fileId, function(w) {
+      if (!w.ok) { message.respond(respondError('media not ready', 9)); return; }
+      message.respond({returnValue:true, url: 'http://127.0.0.1:' + MEDIA_PORT + '/media?file_id=' + fileId});
+    }, 60);
   });
 });
 

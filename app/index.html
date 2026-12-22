@@ -38,6 +38,9 @@
     .bubble { background:#182533; border-radius:12px; display:inline-block; font-size:18px; line-height:1.35; padding:10px 14px; text-align:left; white-space:pre-wrap; word-break:break-word; }
     .msg.out .bubble { background:#2b5278; }
     .msg-time { color:#7f91a4; font-size:12px; margin-top:4px; }
+    .media { margin-top:8px; }
+    .media img, .media video { border-radius:8px; display:block; max-width:100%; max-height:360px; background:#000; }
+    .media-status { color:#9fb3c8; font-size:14px; padding:8px 0; }
     .composer { background:#17212b; border-top:1px solid #0e1621; display:flex; gap:12px; padding:14px 20px; }
     #msgInput { background:#0e1621; border:1px solid #2b3a4a; border-radius:8px; color:#f5f5f5; flex:1; font-size:18px; padding:12px 14px; }
     #msgInput:focus { outline:3px solid #6ab2f2; }
@@ -166,6 +169,43 @@
       }
     }
 
+    function renderMedia(m) {
+      if (!m || !m.media || !m.media.file || !m.media.file.id) return '';
+      var id = m.media.file.id;
+      if (m.media.kind === 'photo') {
+        return '<div class="media"><div class="media-status" id="media-' + m.id + '">Cargando foto...</div><img id="media-el-' + m.id + '" data-file-id="' + id + '" data-kind="photo" style="display:none" alt=""></div>';
+      }
+      if (m.media.kind === 'video') {
+        return '<div class="media"><div class="media-status" id="media-' + m.id + '">Cargando video...</div><video id="media-el-' + m.id + '" data-file-id="' + id + '" data-kind="video" controls preload="metadata" style="display:none"></video></div>';
+      }
+      return '';
+    }
+
+    function hydrateMedia() {
+      var nodes = document.getElementById('messages').querySelectorAll('[data-file-id]');
+      for (var i = 0; i < nodes.length; i++) {
+        (function(el) {
+          if (el.getAttribute('data-loaded') === '1') return;
+          var fileId = el.getAttribute('data-file-id');
+          var kind = el.getAttribute('data-kind');
+          var status = document.getElementById(el.id.replace('media-el-', 'media-'));
+          call('getMedia', {file_id: Number(fileId)}, function(data) {
+            if (data && data.returnValue && data.url) {
+              el.src = data.url;
+              el.style.display = 'block';
+              el.setAttribute('data-loaded', '1');
+              if (status) status.style.display = 'none';
+              if (kind === 'video') {
+                el.onloadedmetadata = function() { /* playable */ };
+              }
+            } else if (status) {
+              status.textContent = 'No se pudo cargar el archivo.';
+            }
+          });
+        })(nodes[i]);
+      }
+    }
+
     function renderMessages(messages) {
       var html = '';
       var lastDay = '';
@@ -177,13 +217,15 @@
           html += '<div class="day-sep"><span>' + fmtDay(m.date) + '</span></div>';
         }
         html += '<div class="msg' + (m.is_outgoing ? ' out' : '') + '">';
-        html += '<div class="bubble">' + escapeHtml(m.text || '') + '</div>';
+        if (m.text) html += '<div class="bubble">' + escapeHtml(m.text || '') + '</div>';
+        html += renderMedia(m);
         html += '<div class="msg-time">' + fmtTime(m.date) + '</div>';
         html += '</div>';
       }
       document.getElementById('messages').innerHTML = html || '<div class="empty">No hay mensajes.</div>';
       var box = document.getElementById('messages');
       box.scrollTop = box.scrollHeight;
+      hydrateMedia();
     }
 
     function loadChats() {
