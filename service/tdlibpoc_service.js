@@ -251,7 +251,7 @@ function ensureMediaServer() {
   mediaServer = http.createServer(function(req, res) {
     try {
       var u = req.url || '';
-      var m = /^\/media\?file_id=(\d+)$/.exec(u);
+      var m = /^\/media\?file_id=(\d+)(?:&t=\d+)?$/.exec(u);
       if (!m) { res.statusCode = 404; res.end('not found'); return; }
       var fileId = parseInt(m[1], 10);
       waitForFile(fileId, function(w) {
@@ -547,7 +547,7 @@ service.register('getMedia', function(message) {
     if (!r.ok) { message.respond(respondError('download failed', 8)); return; }
     waitForFile(fileId, function(w) {
       if (!w.ok) { message.respond(respondError('media not ready', 9)); return; }
-      message.respond({returnValue:true, url: 'http://127.0.0.1:' + MEDIA_PORT + '/media?file_id=' + fileId});
+      message.respond({returnValue:true, url: 'http://127.0.0.1:' + MEDIA_PORT + '/media?file_id=' + fileId + '&t=' + Date.now()});
     }, 60);
   });
 });
