@@ -204,6 +204,48 @@ function ensureReady(message) {
   return true;
 }
 
+function serveFile(req, res, filePath) {
+  var base = path.resolve(DB_DIR);
+  var full = path.resolve(filePath);
+  if (full.indexOf(base + path.sep) !== 0 && full !== base) { res.statusCode = 403; res.end('forbidden'); return; }
+  fs.stat(full, function(err, st) {
+    if (err || !st.isFile()) { res.statusCode = 404; res.end('not found'); return; }
+    var total = st.size;
+    var ext = (path.extname(full) || '').toLowerCase();
+    var type = 'application/octet-stream';
+    if (ext === '.jpg' || ext === '.jpeg') type = 'image/jpeg';
+    else if (ext === '.png') type = 'image/png';
+    else if (ext === '.webp') type = 'image/webp';
+    else if (ext === '.gif') type = 'image/gif';
+    else if (ext === '.mp4' || ext === '.m4v') type = 'video/mp4';
+    else if (ext === '.mov') type = 'video/quicktime';
+    else if (ext === '.webm') type = 'video/webm';
+    var range = req.headers && req.headers.range;
+    if (range && /^bytes=/.test(String(range))) {
+      var parts = String(range).replace(/bytes=/, '').split('-');
+      var start = parseInt(parts[0], 10);
+      var end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+      if (isNaN(start)) start = 0;
+      if (isNaN(end) || end >= total) end = total - 1;
+      if (start > end || start >= total) { res.statusCode = 416; res.setHeader('Content-Range', 'bytes */' + total); res.end(); return; }
+      res.statusCode = 206;
+      res.setHeader('Content-Type', type);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
+      res.setHeader('Content-Length', String(end - start + 1));
+      if (req.method === 'HEAD') { res.end(); return; }
+      fs.createReadStream(full, {start: start, end: end}).pipe(res);
+    } else {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', type);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(total));
+      if (req.method === 'HEAD') { res.end(); return; }
+      fs.createReadStream(full).pipe(res);
+    }
+  });
+}
+
 function ensureMediaServer() {
   if (mediaServer) return;
   mediaServer = http.createServer(function(req, res) {
@@ -212,54 +254,10 @@ function ensureMediaServer() {
       var m = /^\/media\?file_id=(\d+)$/.exec(u);
       if (!m) { res.statusCode = 404; res.end('not found'); return; }
       var fileId = parseInt(m[1], 10);
-      request({'@type':'getFile','file_id': fileId}, 5000, function(r) {
-        if (!r.ok || !r.data || !r.data.local) { res.statusCode = 404; res.end('not found'); return; }
-        var local = r.data.local;
-        var p = local.path || '';
-        var done = !!local.is_downloading_completed;
-        if (!done || !p) { res.statusCode = 404; res.end('not ready'); return; }
-        var base = path.resolve(DB_DIR);
-        var full = path.resolve(p);
-        if (full.indexOf(base + path.sep) !== 0 && full !== base) { res.statusCode = 403; res.end('forbidden'); return; }
-        fs.stat(full, function(err, st) {
-          if (err || !st.isFile()) { res.statusCode = 404; res.end('not found'); return; }
-          var total = st.size;
-          var ext = (path.extname(full) || '').toLowerCase();
-          var type = 'application/octet-stream';
-          if (ext === '.jpg' || ext === '.jpeg') type = 'image/jpeg';
-          else if (ext === '.png') type = 'image/png';
-          else if (ext === '.webp') type = 'image/webp';
-          else if (ext === '.gif') type = 'image/gif';
-          else if (ext === '.mp4' || ext === '.m4v') type = 'video/mp4';
-          else if (ext === '.mov') type = 'video/quicktime';
-          else if (ext === '.webm') type = 'video/webm';
-          var range = req.headers && req.headers.range;
-          if (range && /^bytes=/.test(String(range))) {
-            var parts = String(range).replace(/bytes=/, '').split('-');
-            var start = parseInt(parts[0], 10);
-            var end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-            if (isNaN(start)) start = 0;
-            if (isNaN(end) || end >= total) end = total - 1;
-            if (start > end || start >= total) {
-              res.statusCode = 416; res.setHeader('Content-Range', 'bytes */' + total); res.end(); return;
-            }
-            res.statusCode = 206;
-            res.setHeader('Content-Type', type);
-            res.setHeader('Accept-Ranges', 'bytes');
-            res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
-            res.setHeader('Content-Length', String(end - start + 1));
-            if (req.method === 'HEAD') { res.end(); return; }
-            fs.createReadStream(full, {start: start, end: end}).pipe(res);
-          } else {
-            res.statusCode = 200;
-            res.setHeader('Content-Type', type);
-            res.setHeader('Accept-Ranges', 'bytes');
-            res.setHeader('Content-Length', String(total));
-            if (req.method === 'HEAD') { res.end(); return; }
-            fs.createReadStream(full).pipe(res);
-          }
-        });
-      });
+      waitForFile(fileId, function(w) {
+        if (!w.ok || !w.path) { res.statusCode = 404; res.end('not ready'); return; }
+        serveFile(req, res, w.path);
+      }, 120);
     } catch (e) {
       try { res.statusCode = 500; res.end('error'); } catch (e2) {}
     }
