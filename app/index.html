@@ -39,8 +39,15 @@
     .msg.out .bubble { background:#2b5278; }
     .msg-time { color:#7f91a4; font-size:12px; margin-top:4px; }
     .media { margin-top:8px; }
-    .media img, .media video { border-radius:8px; display:block; max-width:100%; max-height:360px; background:#000; }
-    .media-status { color:#9fb3c8; font-size:14px; padding:8px 0; }
+    .thumb { background:#0e1621; border:1px solid #2b3a4a; border-radius:8px; cursor:pointer; display:inline-block; max-width:320px; overflow:hidden; position:relative; }
+    .thumb img { display:block; filter: blur(10px); height:180px; object-fit:cover; transform: scale(1.05); width:320px; }
+    .thumb .label { background:rgba(0,0,0,0.45); border-radius:6px; color:#fff; font-size:14px; left:10px; padding:6px 10px; position:absolute; top:10px; }
+    .thumb:focus { outline:3px solid #6ab2f2; }
+    #viewer { background:rgba(0,0,0,0.92); display:none; inset:0; padding:24px; position:fixed; z-index:50; }
+    #viewerHead { display:flex; justify-content:space-between; margin-bottom:12px; }
+    #viewerStatus { color:#9fb3c8; font-size:16px; }
+    #viewerBody { align-items:center; display:flex; height:calc(100% - 60px); justify-content:center; }
+    #viewerBody img, #viewerBody video { background:#000; max-height:100%; max-width:100%; }
     .composer { background:#17212b; border-top:1px solid #0e1621; display:flex; gap:12px; padding:14px 20px; }
     #msgInput { background:#0e1621; border:1px solid #2b3a4a; border-radius:8px; color:#f5f5f5; flex:1; font-size:18px; padding:12px 14px; }
     #msgInput:focus { outline:3px solid #6ab2f2; }
@@ -171,38 +178,62 @@
 
     function renderMedia(m) {
       if (!m || !m.media || !m.media.file || !m.media.file.id) return '';
-      var id = m.media.file.id;
-      if (m.media.kind === 'photo') {
-        return '<div class="media"><div class="media-status" id="media-' + m.id + '">Cargando foto...</div><img id="media-el-' + m.id + '" data-file-id="' + id + '" data-kind="photo" style="display:none" alt=""></div>';
-      }
-      if (m.media.kind === 'video') {
-        return '<div class="media"><div class="media-status" id="media-' + m.id + '">Cargando video...</div><video id="media-el-' + m.id + '" data-file-id="' + id + '" data-kind="video" controls preload="metadata" style="display:none"></video></div>';
-      }
-      return '';
+      var id = String(m.media.file.id);
+      var kind = m.media.kind;
+      var mini = m.media.minithumbnail ? ('data:image/jpeg;base64,' + m.media.minithumbnail) : '';
+      var label = kind === 'video' ? '▶ Ver video' : 'Ver imagen';
+      var inner = mini ? '<img src="' + mini + '" alt="">' : '<div style="height:180px;width:320px;background:#0e1621"></div>';
+      return '<div class="media"><div class="thumb" tabindex="0" data-file-id="' + escapeHtml(id) + '" data-kind="' + escapeHtml(kind) + '">' + inner + '<div class="label">' + label + '</div></div></div>';
     }
 
-    function hydrateMedia() {
-      var nodes = document.getElementById('messages').querySelectorAll('[data-file-id]');
-      for (var i = 0; i < nodes.length; i++) {
+    function closeViewer() {
+      var body = document.getElementById('viewerBody');
+      var v = body.querySelector('video');
+      if (v) { try { v.pause(); } catch (e) {} v.src = ''; }
+      body.innerHTML = '';
+      document.getElementById('viewerStatus').textContent = '';
+      document.getElementById('viewer').style.display = 'none';
+    }
+
+    function openMedia(fileId, kind) {
+      var viewer = document.getElementById('viewer');
+      var body = document.getElementById('viewerBody');
+      var status = document.getElementById('viewerStatus');
+      viewer.style.display = 'block';
+      body.innerHTML = '';
+      status.textContent = 'Descargando...';
+      call('getMedia', {file_id: Number(fileId)}, function(data) {
+        if (!(data && data.returnValue && data.url)) {
+          status.textContent = 'No se pudo cargar el archivo.';
+          return;
+        }
+        status.textContent = '';
+        if (kind === 'photo') {
+          var img = document.createElement('img');
+          img.src = data.url;
+          body.appendChild(img);
+        } else {
+          var v = document.createElement('video');
+          v.src = data.url;
+          v.controls = true;
+          v.autoplay = true;
+          v.preload = 'metadata';
+          body.appendChild(v);
+          try { v.play(); } catch (e) {}
+        }
+      });
+    }
+
+    function bindThumbs() {
+      var thumbs = document.getElementById('messages').querySelectorAll('.thumb');
+      for (var i = 0; i < thumbs.length; i++) {
         (function(el) {
-          if (el.getAttribute('data-loaded') === '1') return;
-          var fileId = el.getAttribute('data-file-id');
-          var kind = el.getAttribute('data-kind');
-          var status = document.getElementById(el.id.replace('media-el-', 'media-'));
-          call('getMedia', {file_id: Number(fileId)}, function(data) {
-            if (data && data.returnValue && data.url) {
-              el.src = data.url;
-              el.style.display = 'block';
-              el.setAttribute('data-loaded', '1');
-              if (status) status.style.display = 'none';
-              if (kind === 'video') {
-                el.onloadedmetadata = function() { /* playable */ };
-              }
-            } else if (status) {
-              status.textContent = 'No se pudo cargar el archivo.';
-            }
-          });
-        })(nodes[i]);
+          if (el.getAttribute('data-bound') === '1') return;
+          el.setAttribute('data-bound', '1');
+          var fn = function() { openMedia(el.getAttribute('data-file-id'), el.getAttribute('data-kind')); };
+          el.onclick = fn;
+          el.onkeydown = function(e) { e = e || window.event; if ((e.keyCode || e.which) === 13) fn(); };
+        })(thumbs[i]);
       }
     }
 
@@ -225,7 +256,7 @@
       document.getElementById('messages').innerHTML = html || '<div class="empty">No hay mensajes.</div>';
       var box = document.getElementById('messages');
       box.scrollTop = box.scrollHeight;
-      hydrateMedia();
+      bindThumbs();
     }
 
     function loadChats() {
@@ -315,9 +346,14 @@
       document.getElementById('start').onclick = start;
       document.getElementById('logout').onclick = logout;
       document.getElementById('sendBtn').onclick = sendCurrent;
+      document.getElementById('viewerClose').onclick = closeViewer;
       document.getElementById('msgInput').onkeydown = function(e) {
         e = e || window.event;
         if ((e.keyCode || e.which) === 13) sendCurrent();
+      };
+      document.onkeydown = function(e) {
+        e = e || window.event;
+        if ((e.keyCode || e.which) === 461 || (e.keyCode || e.which) === 27) closeViewer();
       };
       poll();
       timer = setInterval(poll, 1500);
@@ -353,6 +389,13 @@
         </div>
       </div>
     </div>
+  </div>
+  <div id="viewer">
+    <div id="viewerHead">
+      <div id="viewerStatus"></div>
+      <button id="viewerClose">Cerrar</button>
+    </div>
+    <div id="viewerBody"></div>
   </div>
 </body>
 </html>

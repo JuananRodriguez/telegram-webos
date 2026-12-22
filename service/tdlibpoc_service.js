@@ -293,18 +293,24 @@ function fileInfo(f) {
   return {id: f.id, size: f.expected_size || f.size || 0, local_path: (f.local && f.local.path) || '', completed: !!(f.local && f.local.is_downloading_completed)};
 }
 
+function miniOf(c) {
+  var m = c && (c.photo && c.photo.minithumbnail || c.video && c.video.minithumbnail || c.animation && c.animation.minithumbnail || c.document && c.document.minithumbnail);
+  return (m && m.data) ? m.data : '';
+}
+
 function mediaOf(msg) {
   var c = msg && msg.content;
   if (!c) return null;
+  var mini = miniOf(c);
   if (c['@type'] === 'messagePhoto') {
     var pf = pickPhotoFile(c.photo);
-    return pf ? {kind:'photo', file: fileInfo(pf)} : null;
+    return pf ? {kind:'photo', file: fileInfo(pf), minithumbnail: mini} : null;
   }
   if (c['@type'] === 'messageVideo' && c.video) {
-    return {kind:'video', file: fileInfo(c.video.video), mime: c.video.mime_type || 'video/mp4', thumbnail: fileInfo(c.video.thumbnail && c.video.thumbnail.file)};
+    return {kind:'video', file: fileInfo(c.video.video), mime: c.video.mime_type || 'video/mp4', minithumbnail: mini, w: c.video.width || 0, h: c.video.height || 0};
   }
   if (c['@type'] === 'messageAnimation' && c.animation) {
-    return {kind:'video', file: fileInfo(c.animation.animation), mime: c.animation.mime_type || 'video/mp4', thumbnail: fileInfo(c.animation.thumbnail && c.animation.thumbnail.file)};
+    return {kind:'video', file: fileInfo(c.animation.animation), mime: c.animation.mime_type || 'video/mp4', minithumbnail: mini, w: c.animation.width || 0, h: c.animation.height || 0};
   }
   return null;
 }
